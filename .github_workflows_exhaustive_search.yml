@@ -1,0 +1,93 @@
+name: Exhaustive PyJail v2 Search
+
+on:
+  workflow_dispatch:  # Manual trigger
+  schedule:
+    - cron: '0 0 * * *'  # Daily at midnight UTC
+
+jobs:
+  exhaustive-search:
+    runs-on: ubuntu-latest
+    timeout-minutes: 1440  # 24 hours
+
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Set up Python
+        uses: actions/setup-python@v4
+        with:
+          python-version: '3.11'
+          cache: 'pip'
+
+      - name: Install dependencies
+        run: |
+          python -m pip install --upgrade pip
+          pip install -q tqdm psutil
+
+      - name: Download previous progress
+        continue-on-error: true
+        run: |
+          cd what-numbers-v2
+          git checkout origin/search-results -- search_progress.json new_solutions.txt 2>/dev/null || true
+
+      - name: Run exhaustive search
+        id: search
+        run: |
+          cd what-numbers-v2
+          timeout 1440m python3 exhaustive_14m_github.py || true
+
+      - name: Upload results
+        if: always()
+        uses: actions/upload-artifact@v3
+        with:
+          name: search-results-${{ github.run_id }}
+          path: |
+            what-numbers-v2/search_progress.json
+            what-numbers-v2/new_solutions.txt
+            what-numbers-v2/FINAL_PAYLOAD.txt
+          retention-days: 30
+
+      - name: Commit progress
+        continue-on-error: true
+        run: |
+          cd what-numbers-v2
+          git config user.name "GitHub Actions"
+          git config user.email "actions@github.com"
+          git add search_progress.json new_solutions.txt FINAL_PAYLOAD.txt 2>/dev/null || true
+          git commit -m "🔍 Search progress: $(date)" || true
+          git push origin HEAD:search-results || true
+
+      - name: Check for solutions
+        run: |
+          cd what-numbers-v2
+          if [ -f "FINAL_PAYLOAD.txt" ]; then
+            echo "✅ COMPLETE SOLUTION FOUND!"
+            wc -c FINAL_PAYLOAD.txt
+          else
+            echo "Partial progress - continue search on next run"
+            if [ -f "new_solutions.txt" ]; then
+              echo "New solutions found:"
+              cat new_solutions.txt
+            fi
+          fi
+
+      - name: Notify on completion
+        if: success()
+        uses: actions/github-script@v7
+        with:
+          script: |
+            const fs = require('fs');
+            const progress = JSON.parse(fs.readFileSync('what-numbers-v2/search_progress.json', 'utf8'));
+            const tried = progress.tried || 0;
+            const found = Object.keys(progress.found || {}).length;
+
+            github.rest.actions.createWorkflowRun({
+              owner: context.repo.owner,
+              repo: context.repo.repo,
+              workflow_id: 'exhaustive_search.yml',
+              ref: context.ref
+            });
+
+            console.log(`Search Status: ${found}/8 targets, ${tried.toLocaleString()} combinations tried`);
